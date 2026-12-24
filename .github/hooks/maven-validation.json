@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {
+        "type": "command",
+        "matcher": "create|edit|apply_patch|str_replace_editor",
+        "powershell": "powershell -NoProfile -ExecutionPolicy Bypass -File .github/hooks/maven-validation.ps1",
+        "cwd": ".",
+        "timeoutSec": 300
+      }
+    ]
+  }
+}
