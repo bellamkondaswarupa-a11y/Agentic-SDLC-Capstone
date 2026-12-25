@@ -178,7 +178,7 @@ The `204 No Content` response is the explicit exception to the general JSON resp
 ### Local runtime and deployment
 
 - Run as a local Spring Boot application on port `8080`, bound to loopback (`127.0.0.1`) so the unauthenticated API is not exposed on the network.
-- Use Java 21 LTS and Spring Boot `4.2.1`, a stable Spring Boot release compatible with Java 21. Maven must use the Java 21 toolchain/runtime.
+- Use Java 21 LTS and Spring Boot `3.5.16`. Maven must use the Java 21 toolchain/runtime.
 - No remote deployment target or automated deployment stage is in scope.
 
 ### Continuous Integration workflow
@@ -300,7 +300,7 @@ Approved decisions incorporated into this design:
 - Salary uses `BigDecimal` persisted as `DECIMAL(15,2)`. Reject values with more than 13 integer digits or 2 fractional digits rather than silently rounding.
 - Employee listing defaults to ID ascending order.
 - Log important CRUD operations and errors using SLF4J without logging sensitive employee information.
-- Use Java 21 LTS and Spring Boot 4.2.1.
+- Use Java 21 LTS and Spring Boot 3.5.16 with the Spring Boot-managed JUnit 5 test stack.
 - Run locally on port 8080, bound to `127.0.0.1`.
 - Use Apache JMeter with a 30-second ramp-up followed by 5 minutes at 20 concurrent users; p95 must be strictly less than 2 seconds.
 - Invalid employee ID formats return 400; valid but nonexistent IDs return 404. Invalid pagination returns 400; out-of-range pages return 200 with empty content.
@@ -311,4 +311,4 @@ The JMeter performance workflow is separate from per-commit CI and runs on a sch
 
 ### Spring Boot compatibility reference
 
-Spring Boot `4.2.1` is listed as the current stable release on the [Spring Boot project page](https://spring.io/projects/spring-boot). The [Spring Boot 4.2 system requirements](https://docs.spring.io/spring-boot/4.2/system-requirements.html) require Java 17 or later and support through Java 27; Java 21 is within that range.
+Spring Boot `3.5.16` supports Java 21. See the [Spring Boot 3.5 system requirements](https://docs.spring.io/spring-boot/3.5/system-requirements.html). Use Spring Boot's managed JUnit 5 dependencies rather than overriding the JUnit Jupiter or Platform versions.

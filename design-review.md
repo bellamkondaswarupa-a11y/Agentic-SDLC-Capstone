@@ -9,7 +9,7 @@
 
 The proposed layered architecture covers all approved Employee CRUD requirements and has suitable separation among the HTTP controller, service, Spring Data JPA repository, and H2 database. The review found no missing core functional capability.
 
-The architecture has been updated with the finalized decisions: bodyless `204` deletes, case-insensitive email uniqueness, `DECIMAL(15,2)` salary storage, ID-ascending pagination, safe CRUD/error logging, Java 21 with Spring Boot 4.2.1, local-only deployment on port 8080, explicit invalid-ID/pagination behavior, and Apache JMeter verification under the approved workload.
+The architecture has been updated with the finalized decisions: bodyless `204` deletes, case-insensitive email uniqueness, `DECIMAL(15,2)` salary storage, ID-ascending pagination, safe CRUD/error logging, Java 21 with Spring Boot 3.5.16, local-only deployment on port 8080, explicit invalid-ID/pagination behavior, and Apache JMeter verification under the approved workload.
 
 The design is **APPROVED**. No critical or high-severity issues remain unresolved. All architecture decisions in the reviewed scope are finalized.
 
@@ -37,7 +37,7 @@ Severity definitions:
 | DR-11 | Security | Medium | Authentication/authorization are intentionally absent, which is acceptable for local capstone use but unsafe if the service is exposed to untrusted networks. Employee data is sensitive. | Keep the service local/trusted-only, avoid sensitive logging and detailed 500 responses, and add authentication/authorization before broader deployment. | Accepted risk within approved scope. Architecture includes local-only exposure guidance and future authentication requirement. |
 | DR-12 | Test architecture | Informational | JUnit 5 unit tests and REST Assured integration tests with isolated H2 state cover the requested functional behaviors. | Include case-insensitive duplicate scenarios, updating with the same employee's email, another employee's email conflict, scale validation, pagination boundaries/order, and bodyless delete assertions. | Test recommendations are recorded in `architecture.md`; implementation tests remain to be written. |
 | DR-13 | CI/CD and deployment | Low | CI was described, but deployment target and exposure boundary were not defined. | Keep CI build/test/package automated and document the runtime boundary. | Resolved: deploy/run locally on `127.0.0.1:8080`; no remote deployment stage is in scope. |
-| DR-14 | Platform/version choices | Low | JDK and Spring Boot versions were not determined, affecting Maven compatibility and schema configuration. | Pin supported versions in project configuration and verify Java compatibility against official requirements. | Resolved: Java 21 LTS and Spring Boot 4.2.1. The Spring Boot project page lists 4.2.1; Spring Boot 4.2 requirements include Java 21 in the supported range. |
+| DR-14 | Platform/version choices | Low | The original Spring Boot test stack was incompatible with the required JUnit 5 API. | Use a Java 21-compatible Spring Boot release that manages JUnit 5. | Approved baseline: Java 21 LTS, Spring Boot 3.5.16, and Boot-managed JUnit 5. See the [Spring Boot 3.5 system requirements](https://docs.spring.io/spring-boot/3.5/system-requirements.html). TASK-002 build verification is pending. |
 | DR-15 | Invalid identifiers and pagination boundaries | Low | Behavior for malformed IDs and out-of-range pages was initially unspecified. | Distinguish invalid syntax from a valid missing resource and define out-of-range page behavior. | Resolved: malformed employee ID and invalid pagination parameters return 400; valid nonexistent employee ID returns 404; out-of-range page returns 200 with empty `content`. |
 
 ## 3. Requirements Traceability Summary
@@ -52,7 +52,7 @@ Severity definitions:
 | Persistence and technology | Covered with Java, Spring Boot, Maven, Spring Data JPA, and in-memory H2. |
 | Security and logging | No authentication is in scope; local-only use is noted. SLF4J CRUD/error logging is required without sensitive employee data. |
 | Performance | Covered by JMeter: 20 concurrent users, 30-second ramp-up, 5-minute steady state, and p95 < 2 seconds. |
-| Runtime/platform | Covered: Java 21 LTS, Spring Boot 4.2.1, local-only on port 8080 bound to loopback. |
+| Runtime/platform | Covered: Java 21 LTS, Spring Boot 3.5.16, local-only on port 8080 bound to loopback. |
 | Testing | JUnit 5 unit testing and REST Assured integration testing are covered, with test data isolation. |
 | CI/CD | GitHub Actions CI and separate scheduled/manual JMeter workflow are covered. No remote CD is required for the approved local-only deployment. |
 
@@ -74,3 +74,9 @@ Severity definitions:
 ## 6. Final Design Review Status
 
 **APPROVED.** The architecture is sound for the capstone scope, all core functional requirements are represented, and all architecture decisions in scope are finalized. No critical or high-severity findings remain unresolved. The local-only unauthenticated runtime is an accepted scope constraint and is bound to loopback; broader exposure or remote deployment would require a separate security and deployment review.
+
+## 7. M0 Platform Decision — 2026-12-24
+
+Spring Boot 3.5.16 replaces 4.2.1 to retain Java 21 and the required JUnit 5 test framework. During TASK-002, the Spring Test extension called a method unavailable in the pinned JUnit 5 API. The revised build will use Spring Boot's managed JUnit dependencies instead of explicit JUnit version overrides.
+
+Status: Design change approved; TASK-002 build verification pending.

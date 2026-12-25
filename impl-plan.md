@@ -7,7 +7,7 @@
 ## 1. Planning Assumptions
 
 - Base package: `com.example.employees` (adjust once the Maven group ID is confirmed).
-- Runtime: Java 21 LTS, Spring Boot 4.2.1, Maven, local H2, bound to `127.0.0.1:8080`.
+- Runtime: Java 21 LTS, Spring Boot 3.5.16, Maven, local H2, bound to `127.0.0.1:8080`.
 - Employee salary: `BigDecimal`, persisted as `DECIMAL(15,2)`; reject non-positive values, more than 13 integer digits, or more than 2 fractional digits.
 - Email is canonicalized to lowercase before comparison and storage; database uniqueness applies to the canonical value.
 - JMeter test: 20 concurrent users, 30-second ramp-up, 5-minute steady state, p95 response time strictly below 2 seconds.
@@ -23,7 +23,7 @@ Priority: **P0** = foundation/blocking, **P1** = required delivery, **P2** = qua
 
 ### TASK-001 - Establish Maven and Spring Boot project
 
-- **Description:** Create the Maven application skeleton using Java 21 and Spring Boot 4.2.1. Add required starters/dependencies for Web, Validation, Data JPA, H2, JUnit 5, and REST Assured; add Maven Wrapper.
+- **Description:** Create the Maven application skeleton using Java 21 and Spring Boot 3.5.16. Add required starters/dependencies for Web, Validation, Data JPA, H2, JUnit 5, and REST Assured; add Maven Wrapper.
 - **Priority:** P0
 - **Dependencies:** None.
 - **Expected files:** `pom.xml`, `mvnw`, `mvnw.cmd`, `.mvn/wrapper/*`, `.gitignore`.
@@ -241,7 +241,7 @@ There are no unresolved design or dependency blockers. Java 21/Maven availabilit
 
 | Milestone | Included tasks | Human approval gate | Exit criteria |
 |---|---|---|---|
-| M0 - Build foundation | TASK-001 to TASK-003 | Required before TASK-001 begins. | Java 21/Spring Boot Maven skeleton starts locally with H2 on loopback port 8080. |
+| M0 - Build foundation | TASK-001 to TASK-003 | Required before TASK-001 begins. | Java 21/Spring Boot 3.5.16 Maven skeleton starts locally with H2 on loopback port 8080 using Boot-managed JUnit 5 dependencies. |
 | M1 - Domain and persistence | TASK-004 to TASK-008 | Required before TASK-004 begins; M0 exit evidence must be reviewed. | Entity, DTOs, validation, centralized exception types, and repository behavior are independently verified. |
 | M2 - Working REST API | TASK-009 to TASK-011 | Required before TASK-009 begins; M1 exit evidence must be reviewed. | All required endpoints, status codes, canonical-email rules, pagination, and error formats work end to end. |
 | M3 - Functional quality | TASK-012 to TASK-014 | Required before TASK-012 begins; M2 exit evidence must be reviewed. | JUnit 5 unit tests and REST Assured integration tests pass automatically in CI; JaCoCo aggregate line coverage is at least 80% and Maven fails below it. |
@@ -263,7 +263,7 @@ There are no unresolved design or dependency blockers. Java 21/Maven availabilit
 | Case-insensitive duplicate email returns 409 (AC8) | TASK-004, TASK-006, TASK-008, TASK-009, TASK-012, TASK-013 |
 | Invalid pagination returns 400; out-of-range page returns 200 empty content | TASK-006, TASK-010, TASK-011, TASK-012, TASK-013 |
 | Error JSON: status, reason, message, ISO-8601 timestamp | TASK-005, TASK-007, TASK-013 |
-| Java 21, Spring Boot 4.2.1, Maven, local H2, port 8080 | TASK-001, TASK-002, TASK-003 |
+| Java 21, Spring Boot 3.5.16, Maven, local H2, port 8080 | TASK-001, TASK-002, TASK-003 |
 | SLF4J CRUD/error logging without sensitive information | TASK-009, TASK-013, TASK-019 |
 | 20 users, 5-minute steady load, p95 < 2 seconds | TASK-015, TASK-017, TASK-019 |
 | JUnit 5 unit tests and REST Assured integration tests | TASK-001, TASK-012, TASK-013 |
@@ -278,7 +278,7 @@ There are no unresolved design or dependency blockers. Java 21/Maven availabilit
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Spring Boot 4.2.1 and Java 21/dependency compatibility | Build or test failures from incompatible plugins/libraries. | Verify Maven Wrapper and dependency resolution in TASK-001; pin compatible plugin/dependency versions; keep the CI build on Java 21. |
+| Spring Boot 3.5.16, Java 21, and Boot-managed JUnit 5 compatibility | Build or test failures from incompatible plugins/libraries or test-stack dependencies. | Verify Maven Wrapper and Boot-managed JUnit 5 dependency resolution in TASK-001; pin compatible plugin/dependency versions; keep the CI build on Java 21. |
 | Case-insensitive email uniqueness race | Concurrent creates could bypass an application-only check. | Store canonical lowercase email and enforce a database unique constraint; translate the persistence conflict to 409; test concurrent duplicate attempts where practical. |
 | Salary precision/scale mismatch | Overflow or silent rounding can corrupt or reject valid data. | Validate 13 integer/2 fractional digit limits before persistence; map to `DECIMAL(15,2)`; reject excess scale without rounding. |
 | H2 behavior differs from production databases | Constraint, collation, or SQL behavior may differ if a different database is introduced later. | Keep repository/JPA usage portable; test the canonical-email constraint explicitly; treat production DB migration as a future design review. |
