@@ -8,9 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class EmployeeDtoTest {
@@ -18,6 +21,54 @@ class EmployeeDtoTest {
     private final ObjectMapper objectMapper = new ObjectMapper()
             .findAndRegisterModules()
             .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    private final Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
+
+    @Test
+    void createRequestAcceptsValidBoundaryValues() {
+        CreateEmployeeRequest request = new CreateEmployeeRequest(
+                "Valid Name",
+                "valid@example.com",
+                "Operations",
+                new BigDecimal("9999999999999.99"),
+                "1234567890"
+        );
+
+        assertTrue(validator.validate(request).isEmpty());
+    }
+
+    @Test
+    void createRequestRejectsInvalidValues() {
+        CreateEmployeeRequest request = new CreateEmployeeRequest(
+                "A",
+                "not-an-email",
+                "",
+                new BigDecimal("10000000000000.00"),
+                "123"
+        );
+
+        assertFalse(validator.validate(request).isEmpty());
+    }
+
+    @Test
+    void updateRequestRejectsMissingAndOutOfRangeValues() {
+        UpdateEmployeeRequest request = new UpdateEmployeeRequest(
+                "",
+                "",
+                "A".repeat(51),
+                new BigDecimal("100.001"),
+                "123"
+        );
+
+        assertFalse(validator.validate(request).isEmpty());
+        Set<String> fields = validator.validate(request).stream()
+                .map(violation -> violation.getPropertyPath().toString())
+                .collect(java.util.stream.Collectors.toSet());
+        assertTrue(fields.contains("name"));
+        assertTrue(fields.contains("email"));
+        assertTrue(fields.contains("department"));
+        assertTrue(fields.contains("salary"));
+        assertTrue(fields.contains("phone"));
+    }
 
     @Test
     void createRequestSerializesWithoutId() throws Exception {
