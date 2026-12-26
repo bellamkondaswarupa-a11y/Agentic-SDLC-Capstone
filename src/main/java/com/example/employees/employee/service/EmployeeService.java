@@ -1,16 +1,21 @@
 package com.example.employees.employee.service;
 
 import com.example.employees.employee.dto.CreateEmployeeRequest;
+import com.example.employees.employee.dto.EmployeePageResponse;
 import com.example.employees.employee.dto.EmployeeResponse;
 import com.example.employees.employee.dto.UpdateEmployeeRequest;
 import com.example.employees.employee.entity.Employee;
 import com.example.employees.employee.exception.DuplicateEmailException;
 import com.example.employees.employee.exception.EmployeeNotFoundException;
 import com.example.employees.employee.repository.EmployeeRepository;
-import java.util.List;
+import com.example.employees.employee.validation.PaginationValidator;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,12 +58,28 @@ public class EmployeeService {
     }
 
     @Transactional(readOnly = true)
-    public List<EmployeeResponse> getAllEmployees() {
-        List<EmployeeResponse> employees = employeeRepository.findAll().stream()
-                .map(this::toResponse)
-                .toList();
-        LOGGER.info("Employee collection retrieved");
-        return employees;
+    public EmployeePageResponse getAllEmployees(Integer page, Integer size) {
+        PaginationValidator.validate(page, size);
+        int requestedPage = page == null ? 0 : page;
+        int requestedSize = size == null ? 10 : size;
+        Pageable pageable = PageRequest.of(
+                requestedPage,
+                requestedSize,
+                Sort.by(Sort.Direction.ASC, "id")
+        );
+
+        Page<Employee> employeePage = employeeRepository.findAll(pageable);
+        EmployeePageResponse response = new EmployeePageResponse(
+                employeePage.getContent().stream()
+                        .map(this::toResponse)
+                        .toList(),
+                employeePage.getNumber(),
+                employeePage.getSize(),
+                employeePage.getTotalElements(),
+                employeePage.getTotalPages()
+        );
+        LOGGER.info("Employee page retrieved");
+        return response;
     }
 
     @Transactional
