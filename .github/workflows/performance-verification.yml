@@ -1,0 +1,437 @@
+name: Employee API Performance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    name: Employee API load verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build application
+        id: build
+        run: |
+          set -euo pipefail
+          if [ ! -x ./mvnw ]; then
+            echo "::error::mvnw is not executable in the checked-out commit."
+            exit 1
+          fi
+          ./mvnw --batch-mode package
+
+      - name: Start API on loopback
+        id: start-api
+        run: |
+          set -euo pipefail
+          mkdir -p performance-results
+          app_log="performance-results/api.log"
+          nohup java -Dspring.main.banner-mode=off \
+            -jar target/employee-management-api-0.0.1-SNAPSHOT.jar \
+            --server.address=127.0.0.1 \
+            --server.port=8080 \
+            > "$app_log" 2>&1 < /dev/null &
+          app_pid=$!
+          echo "pid=$app_pid" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for expected API response
+        id: readiness
+        if: success()
+        env:
+          APP_PID: ${{ steps.start-api.outputs.pid }}
+        run: |
+          set -euo pipefail
+          health_file="$RUNNER_TEMP/employee-api-health.json"
+          trap 'rm -f "$health_file"' EXIT
+          deadline=$((SECONDS + 120))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            status="$(curl --silent --output "$health_file" --write-out '%{http_code}' \
+              --max-time 2 http://127.0.0.1:8080/api/employees || true)"
+            if [ "$status" = "200" ] && jq -e '
+              type == "object" and
+              (.content | type == "array") and
+              .page == 0 and .size == 10 and
+              (.totalElements | type == "number") and
+              (.totalPages | type == "number")
+            ' "$health_file" >/dev/null 2>&1; then
+              echo "Employee API readiness check passed."
+              exit 0
+            fi
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "::error::Employee API process exited before readiness."
+              tail -n 80 performance-results/api.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "::error::Employee API did not return HTTP 200 with the expected page JSON within 120 seconds."
+          tail -n 80 performance-results/api.log || true
+          exit 1
+
+      - name: Install pinned Apache JMeter 5.6.3
+        id: install-jmeter
+        if: steps.readiness.outcome == 'success'
+        run: |
+          set -euo pipefail
+          version="5.6.3"
+          archive="apache-jmeter-${version}.tgz"
+          install_root="$RUNNER_TEMP/apache-jmeter-${version}"
+          download_dir="$RUNNER_TEMP/jmeter-download"
+          expected_sha512="5978a1a35edb5a7d428e270564ff49d2b1b257a65e17a759d259a9283fc17093e522fe46f474a043864aea6910683486340706d745fcdf3db1505fd71e689083"
+
+          mkdir -p "$download_dir"
+          curl --fail --location --retry 3 \
+            "https://archive.apache.org/dist/jmeter/binaries/${archive}" \
+            --output "$download_dir/$archive"
+          printf '%s  %s\n' "$expected_sha512" "$archive" |
+            (cd "$download_dir" && sha512sum --check --status)
+          tar -xzf "$download_dir/$archive" -C "$RUNNER_TEMP"
+          echo "$install_root/bin" >> "$GITHUB_PATH"
+          "$install_root/bin/jmeter" --version
+
+      - name: Run existing JMeter plan
+        id: run-jmeter
+        if: steps.readiness.outcome == 'success' && steps.install-jmeter.outcome == 'success'
+        env:
+          TZ: UTC
+        run: |
+          set -euo pipefail
+          mkdir -p performance-results
+          set +e
+          timeout --signal=TERM --kill-after=30s 8m jmeter \
+            -n \
+            -t performance/employee-api.jmx \
+            -Jhost=127.0.0.1 \
+            -Jport=8080 \
+            -Jjmeter.save.saveservice.output_format=csv \
+            -Jjmeter.save.saveservice.timestamp_format=ms \
+            -Jjmeter.save.saveservice.thread_counts=true \
+            -Jjmeter.save.saveservice.print_field_names=true \
+            -Jjmeter.save.saveservice.response_data=false \
+            -Jjmeter.save.saveservice.response_data.on_error=false \
+            -Jjmeter.save.saveservice.samplerData=false \
+            -Jjmeter.save.saveservice.requestHeaders=false \
+            -Jjmeter.save.saveservice.responseHeaders=false \
+            -Jsampleresult.timestamp.start=true \
+            -l performance-results/results.jtl \
+            -j performance-results/jmeter.log \
+            -e \
+            -o performance-results/html-report
+          jmeter_exit_code=$?
+          set -e
+          echo "exit_code=$jmeter_exit_code" >> "$GITHUB_OUTPUT"
+          echo "JMeter process exit code: $jmeter_exit_code"
+
+      - name: Evaluate steady-state results
+        id: evaluate
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          READINESS_OUTCOME: ${{ steps.readiness.outcome }}
+          JMETER_OUTCOME: ${{ steps.run-jmeter.outcome }}
+          JMETER_EXIT_CODE: ${{ steps.run-jmeter.outputs.exit_code }}
+        run: |
+          python3 - <<'PY'
+          import csv
+          import datetime
+          import math
+          import os
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          errors = []
+          api_samples = []
+          steady_samples = []
+          request_count = 0
+          steady_failed = 0
+          all_failed = 0
+          p95 = None
+          interval = None
+          workload_complete = False
+          jtl_path = Path("performance-results/results.jtl")
+          jmeter_log_path = Path("performance-results/jmeter.log")
+          report_path = Path("performance-results/html-report/index.html")
+          expected_labels = {
+              "API - Create employee",
+              "API - Get employee by ID",
+              "API - Get all employees",
+              "API - Get paginated employees",
+              "API - Update employee",
+              "API - Delete employee cleanup",
+          }
+
+          try:
+              plan = ET.parse("performance/employee-api.jmx").getroot()
+              main_group = next(
+                  (
+                      element for element in plan.iter("ThreadGroup")
+                      if element.attrib.get("testname") == "20 concurrent employees"
+                  ),
+                  None,
+              )
+              if main_group is None:
+                  errors.append("The existing JMeter plan's main thread group was not found.")
+              else:
+                  group_properties = {
+                      element.attrib.get("name"): (element.text or "")
+                      for element in main_group
+                      if element.tag in {"stringProp", "boolProp"}
+                  }
+                  expected_group_settings = {
+                      "ThreadGroup.num_threads": "20",
+                      "ThreadGroup.ramp_time": "30",
+                      "ThreadGroup.duration": "330",
+                      "ThreadGroup.scheduler": "true",
+                  }
+                  for key, expected in expected_group_settings.items():
+                      if group_properties.get(key) != expected:
+                          errors.append(
+                              f"JMeter plan setting {key} must be {expected}; "
+                              f"found {group_properties.get(key, 'missing')}."
+                          )
+
+              sampler_labels = {
+                  element.attrib.get("testname")
+                  for element in plan.iter("HTTPSamplerProxy")
+              }
+              missing_plan_labels = expected_labels - sampler_labels
+              if missing_plan_labels:
+                  errors.append(
+                      "JMeter plan is missing expected API samplers: "
+                      + ", ".join(sorted(missing_plan_labels))
+                  )
+
+              sampler_properties = [
+                  {
+                      element.attrib.get("name"): (element.text or "")
+                      for element in sampler
+                      if element.tag == "stringProp"
+                  }
+                  for sampler in plan.iter("HTTPSamplerProxy")
+              ]
+              if any(
+                  item.get("HTTPSampler.domain") != "${__P(host,127.0.0.1)}"
+                  or item.get("HTTPSampler.port") != "${__P(port,8080)}"
+                  for item in sampler_properties
+              ):
+                  errors.append("The JMeter plan no longer uses its declared host/port properties.")
+          except (OSError, ET.ParseError) as error:
+              errors.append(f"Could not inspect the existing JMeter plan: {type(error).__name__}.")
+
+          group_start_ms = None
+          start_pattern = re.compile(
+              r"^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}).*"
+              r"Starting thread group\.\.\.\s+number=1\s+threads=20\s+ramp-up=30(?:\s|$)"
+          )
+          try:
+              with jmeter_log_path.open(encoding="utf-8", errors="replace") as log_file:
+                  for line in log_file:
+                      match = start_pattern.search(line)
+                      if match:
+                          start_time = datetime.datetime.strptime(
+                              match.group("timestamp"), "%Y-%m-%d %H:%M:%S,%f"
+                          ).replace(tzinfo=datetime.timezone.utc)
+                          group_start_ms = int(start_time.timestamp() * 1000)
+                          break
+              if group_start_ms is None:
+                  errors.append("Could not locate the 20-thread/30-second-ramp start in the JMeter log.")
+          except OSError:
+              errors.append("JMeter diagnostic log is missing; workload timing cannot be verified.")
+
+          if not jtl_path.is_file():
+              errors.append("JTL is missing; no API request metrics are available.")
+          else:
+              try:
+                  with jtl_path.open(newline="", encoding="utf-8-sig") as results_file:
+                      reader = csv.DictReader(results_file)
+                      required_fields = {"timeStamp", "elapsed", "label", "success", "grpThreads"}
+                      missing_fields = required_fields - set(reader.fieldnames or [])
+                      if missing_fields:
+                          errors.append(
+                              "JTL is missing required fields: " + ", ".join(sorted(missing_fields))
+                          )
+                      else:
+                          for row in reader:
+                              label = row.get("label", "")
+                              if not label.startswith("API - "):
+                                  continue
+                              try:
+                                  api_samples.append(
+                                      {
+                                          "timestamp": int(row["timeStamp"]),
+                                          "elapsed": int(row["elapsed"]),
+                                          "label": label,
+                                          "success": row["success"].strip().lower() == "true",
+                                          "threads": int(row["grpThreads"]),
+                                      }
+                                  )
+                              except (TypeError, ValueError):
+                                  errors.append("An API JTL row has invalid timing or thread-count fields.")
+              except (OSError, csv.Error):
+                  errors.append("Could not read the JTL as CSV.")
+
+          if not api_samples:
+              errors.append("No API request samples were recorded.")
+          else:
+              all_failed = sum(not sample["success"] for sample in api_samples)
+              if all_failed:
+                  errors.append(f"{all_failed} API request sample(s) failed across the complete run.")
+              if max(sample["threads"] for sample in api_samples) < 20:
+                  errors.append("The JTL never recorded all 20 users concurrently.")
+
+          if group_start_ms is not None:
+              steady_start = group_start_ms + 30_000
+              steady_end = group_start_ms + 330_000
+              interval = (steady_start, steady_end)
+              interval_samples = [
+                  sample for sample in api_samples
+                  if steady_start <= sample["timestamp"] < steady_end
+              ]
+              request_count = len(interval_samples)
+              steady_samples = [
+                  sample for sample in interval_samples if sample["threads"] == 20
+              ]
+              steady_failed = sum(not sample["success"] for sample in interval_samples)
+
+              if not interval_samples:
+                  errors.append("No API request samples fell inside the five-minute steady interval.")
+              if len(steady_samples) != len(interval_samples):
+                  errors.append("Some steady-interval API samples did not record 20 active users.")
+
+              observed_labels = {sample["label"] for sample in interval_samples}
+              missing_runtime_labels = expected_labels - observed_labels
+              if missing_runtime_labels:
+                  errors.append(
+                      "Steady interval is missing API checks: "
+                      + ", ".join(sorted(missing_runtime_labels))
+                  )
+
+              if interval_samples:
+                  first_sample = min(sample["timestamp"] for sample in interval_samples)
+                  last_sample = max(sample["timestamp"] for sample in interval_samples)
+                  if first_sample > steady_start + 5_000:
+                      errors.append("API samples did not begin near the start of steady load.")
+                  if last_sample < steady_end - 5_000:
+                      errors.append("API samples did not cover the end of the five-minute steady load.")
+
+                  observed_buckets = {
+                      (sample["timestamp"] - steady_start) // 5_000
+                      for sample in steady_samples
+                  }
+                  missing_buckets = set(range(60)) - observed_buckets
+                  if missing_buckets:
+                      errors.append(
+                          f"Steady API samples are missing {len(missing_buckets)} of 60 five-second workload intervals."
+                      )
+
+              if steady_samples:
+                  ordered_times = sorted(sample["elapsed"] for sample in steady_samples)
+                  p95 = ordered_times[math.ceil(0.95 * len(ordered_times)) - 1]
+                  if p95 >= 2000:
+                      errors.append(f"Steady-state p95 is {p95} ms; required p95 is strictly below 2000 ms.")
+              else:
+                  errors.append("No full-concurrency API samples are available for steady-state p95.")
+
+              workload_complete = (
+                  bool(interval_samples)
+                  and len(steady_samples) == len(interval_samples)
+                  and not missing_runtime_labels
+                  and min(sample["timestamp"] for sample in interval_samples) <= steady_start + 5_000
+                  and max(sample["timestamp"] for sample in interval_samples) >= steady_end - 5_000
+                  and len(
+                      {
+                          (sample["timestamp"] - steady_start) // 5_000
+                          for sample in steady_samples
+                      }
+                  ) == 60
+              )
+
+          if os.environ.get("BUILD_OUTCOME") != "success":
+              errors.append("Application build did not complete successfully.")
+          if os.environ.get("READINESS_OUTCOME") != "success":
+              errors.append("API readiness did not succeed; JMeter must not run after startup failure.")
+          if os.environ.get("JMETER_OUTCOME") != "success":
+              errors.append("JMeter execution did not complete successfully.")
+          jmeter_exit_code = os.environ.get("JMETER_EXIT_CODE", "")
+          if jmeter_exit_code != "0":
+              errors.append(f"JMeter process exit code was {jmeter_exit_code or 'not recorded'}.")
+          if not report_path.is_file():
+              errors.append("JMeter HTML report index is missing.")
+          if p95 is None:
+              errors.append("Steady-state p95 could not be calculated.")
+
+          outcome = "PASS" if not errors and workload_complete and p95 is not None and p95 < 2000 else "FAIL"
+          if interval:
+              start_text = datetime.datetime.fromtimestamp(
+                  interval[0] / 1000, datetime.timezone.utc
+              ).isoformat()
+              end_text = datetime.datetime.fromtimestamp(
+                  interval[1] / 1000, datetime.timezone.utc
+              ).isoformat()
+          else:
+              start_text = end_text = "not available"
+
+          summary_lines = [
+              "## Employee API performance verification",
+              "",
+              f"- **Result:** {outcome}",
+              f"- **Steady interval (UTC):** {start_text} to {end_text}",
+              f"- **Steady-interval API request samples:** {request_count}",
+              f"- **Failed API requests in steady interval:** {steady_failed}",
+              f"- **Failed API requests in full run:** {all_failed}",
+              f"- **Steady-state p95:** {p95 if p95 is not None else 'not available'} ms",
+              f"- **p95 strictly below 2000 ms:** {p95 is not None and p95 < 2000}",
+              f"- **20-user, five-minute workload complete:** {workload_complete}",
+              f"- **JMeter exit code:** {jmeter_exit_code or 'not recorded'}",
+              "",
+          ]
+          if errors:
+              summary_lines.extend(["### Verification failures", ""])
+              summary_lines.extend(f"- {error}" for error in errors)
+              summary_lines.append("")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+              summary_file.write("\n".join(summary_lines))
+
+          if errors or outcome != "PASS":
+              sys.exit(1)
+          PY
+
+      - name: Stop API
+        if: always() && steps.start-api.outputs.pid != ''
+        env:
+          APP_PID: ${{ steps.start-api.outputs.pid }}
+        run: |
+          set -euo pipefail
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            kill -TERM "$APP_PID" 2>/dev/null || true
+            for _ in $(seq 1 10); do
+              if ! kill -0 "$APP_PID" 2>/dev/null; then
+                exit 0
+              fi
+              sleep 1
+            done
+            kill -KILL "$APP_PID" 2>/dev/null || true
+          fi
+
+      - name: Upload performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: employee-api-performance-${{ github.run_id }}
+          path: performance-results/
+          if-no-files-found: ignore
+          retention-days: 14
