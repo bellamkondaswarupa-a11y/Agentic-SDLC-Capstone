@@ -380,7 +380,7 @@ if (SampleResult.getResponseDataAsString().trim()) {
         </hashTree>
       </hashTree>
 
-      <TearDownThreadGroup guiclass="ThreadGroupGui" testclass="TearDownThreadGroup" testname="Enforce p95 threshold" enabled="true">
+      <PostThreadGroup guiclass="ThreadGroupGui" testclass="PostThreadGroup" testname="Enforce p95 threshold" enabled="true">
         <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
         <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="Run p95 check once" enabled="true">
           <boolProp name="LoopController.continue_forever">false</boolProp>
@@ -392,7 +392,7 @@ if (SampleResult.getResponseDataAsString().trim()) {
         <stringProp name="ThreadGroup.duration"/>
         <stringProp name="ThreadGroup.delay"/>
         <boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp>
-      </TearDownThreadGroup>
+      </PostThreadGroup>
       <hashTree>
         <JSR223Sampler guiclass="TestBeanGUI" testclass="JSR223Sampler" testname="P95 must be below 2000 ms" enabled="true">
           <stringProp name="scriptLanguage">groovy</stringProp>
