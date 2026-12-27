@@ -54,10 +54,11 @@ jobs:
           sudo ln -s $(pwd)/apache-jmeter-$JMETER_VERSION/bin/jmeter /usr/local/bin/jmeter
           jmeter --version
 
-      - name: Run JMeter Performance Test
+            - name: Run JMeter Performance Test
         run: |
           mkdir -p jmeter-results
-          jmeter -n -t performance/employee-api.jmx \
+          export JAVA_HOME=$JAVA_HOME
+          apache-jmeter-5.6.3/bin/jmeter -n -t performance/employee-api.jmx \
             -Jhost=127.0.0.1 \
             -Jport=8080 \
             -l jmeter-results/results.csv \
