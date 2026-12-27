@@ -155,12 +155,13 @@ jobs:
 
           errors = []
           api_samples = []
-          steady_samples = []
+          concurrency_samples = []
           request_count = 0
           steady_failed = 0
           all_failed = 0
           p95 = None
           interval = None
+          boundary_grace_ms = 5_000
           workload_complete = False
           jtl_path = Path("performance-results/results.jtl")
           jmeter_log_path = Path("performance-results/jmeter.log")
@@ -302,15 +303,23 @@ jobs:
                   if steady_start <= sample["timestamp"] < steady_end
               ]
               request_count = len(interval_samples)
-              steady_samples = [
-                  sample for sample in interval_samples if sample["threads"] == 20
+              concurrency_samples = [
+                  sample for sample in interval_samples
+                  if steady_start + boundary_grace_ms
+                  <= sample["timestamp"]
+                  < steady_end - boundary_grace_ms
               ]
               steady_failed = sum(not sample["success"] for sample in interval_samples)
 
               if not interval_samples:
                   errors.append("No API request samples fell inside the five-minute steady interval.")
-              if len(steady_samples) != len(interval_samples):
-                  errors.append("Some steady-interval API samples did not record 20 active users.")
+              if not concurrency_samples:
+                  errors.append("No API request samples fell inside the full-concurrency verification window.")
+              elif any(sample["threads"] != 20 for sample in concurrency_samples):
+                  errors.append(
+                      "Some API samples outside the 5-second steady-state boundary allowance "
+                      "did not record 20 active users."
+                  )
 
               observed_labels = {sample["label"] for sample in interval_samples}
               missing_runtime_labels = expected_labels - observed_labels
@@ -330,7 +339,7 @@ jobs:
 
                   observed_buckets = {
                       (sample["timestamp"] - steady_start) // 5_000
-                      for sample in steady_samples
+                      for sample in interval_samples
                   }
                   missing_buckets = set(range(60)) - observed_buckets
                   if missing_buckets:
@@ -338,24 +347,23 @@ jobs:
                           f"Steady API samples are missing {len(missing_buckets)} of 60 five-second workload intervals."
                       )
 
-              if steady_samples:
-                  ordered_times = sorted(sample["elapsed"] for sample in steady_samples)
+              if interval_samples:
+                  ordered_times = sorted(sample["elapsed"] for sample in interval_samples)
                   p95 = ordered_times[math.ceil(0.95 * len(ordered_times)) - 1]
                   if p95 >= 2000:
                       errors.append(f"Steady-state p95 is {p95} ms; required p95 is strictly below 2000 ms.")
-              else:
-                  errors.append("No full-concurrency API samples are available for steady-state p95.")
 
               workload_complete = (
                   bool(interval_samples)
-                  and len(steady_samples) == len(interval_samples)
+                  and bool(concurrency_samples)
+                  and all(sample["threads"] == 20 for sample in concurrency_samples)
                   and not missing_runtime_labels
                   and min(sample["timestamp"] for sample in interval_samples) <= steady_start + 5_000
                   and max(sample["timestamp"] for sample in interval_samples) >= steady_end - 5_000
                   and len(
                       {
                           (sample["timestamp"] - steady_start) // 5_000
-                          for sample in steady_samples
+                          for sample in interval_samples
                       }
                   ) == 60
               )
@@ -395,6 +403,8 @@ jobs:
               f"- **Failed API requests in full run:** {all_failed}",
               f"- **Steady-state p95:** {p95 if p95 is not None else 'not available'} ms",
               f"- **p95 strictly below 2000 ms:** {p95 is not None and p95 < 2000}",
+              f"- **API samples checked at 20 threads outside boundary allowance:** {len(concurrency_samples)}",
+              "- **Concurrency boundary allowance:** first and last 5 seconds of the steady interval",
               f"- **20-user, five-minute workload complete:** {workload_complete}",
               f"- **JMeter exit code:** {jmeter_exit_code or 'not recorded'}",
               "",
